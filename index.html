@@ -72,6 +72,18 @@
   .entry .etext{width:100%; font-family:var(--sans); font-size:15px; color:var(--ink); line-height:1.7; padding:4px 0; white-space:pre-wrap; word-break:break-word; cursor:text; min-height:1.6em;}
   .entry .etext.empty{color:#B7BEC6;}
   .entry .etext a{color:var(--accent); text-decoration:underline; word-break:break-all;}
+  .text-stack{position:relative;}
+  .text-mirror,.entry .text-stack textarea{font:400 16px/1.7 var(--sans); letter-spacing:normal; white-space:pre-wrap; overflow-wrap:break-word; word-break:normal; tab-size:4; padding:4px 0; margin:0; border:0; border-radius:0; width:100%;}
+  .text-mirror{min-height:1.7em; pointer-events:none;}
+  .entry .text-stack textarea{position:absolute; inset:0; height:100%; resize:none; overflow:hidden; color:transparent; -webkit-text-fill-color:transparent; caret-color:var(--ink); background:transparent;}
+  .entry .text-stack textarea::placeholder{color:#B7BEC6; -webkit-text-fill-color:#B7BEC6;}
+  .entry .text-stack textarea::selection{background:rgba(46,94,140,.22);}
+  .color-tools{display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:6px 0;}
+  .color-hint{width:100%; font-size:11px; color:var(--sub);}
+  .color-btn{font:inherit; font-size:12px; background:#fff; color:var(--ink); border:1px solid var(--line); border-radius:8px; min-height:36px; padding:5px 8px; cursor:pointer; display:inline-flex; gap:5px; align-items:center;}
+  .color-btn:focus-visible{outline:2px solid var(--accent); outline-offset:2px;}
+  .color-chip{width:12px; height:12px; border-radius:50%; background:var(--chip);}
+  .text-save{font-size:11px; color:var(--sub); margin-left:auto;}
   .photos{display:flex; flex-wrap:wrap; gap:8px; margin-top:6px; align-items:flex-start;}
   .photos .ph{position:relative; display:inline-block; max-width:100%; border-radius:8px; overflow:hidden; border:1px solid var(--line); background:#f0f0ee; vertical-align:top;}
   .photos .ph img{width:100%; height:auto; display:block; cursor:zoom-in;}
@@ -205,6 +217,106 @@ function parseYMD(s){ const [y,m,dd]=s.split("-").map(Number); return new Date(y
 function uid(){ return (crypto.randomUUID?crypto.randomUUID():Date.now()+"-"+Math.random().toString(16).slice(2)); }
 function esc(s){ return (s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
 
+/* ---------- inline text colors (versioned body; no database migration) ---------- */
+const BODY_PREFIX="\u001eLabNote:colors:v1\n";
+const TEXT_COLORS=[["標準色","#23282e"],["赤","#b42332"],["青","#245da8"],["緑","#237348"],["オレンジ","#a65300"],["紫","#7b3fa1"]];
+function normalizeColors(text,colors){
+  const result=[];
+  if(!Array.isArray(colors)) return result;
+  const sorted=colors.filter(r=>r&&Number.isInteger(r.start)&&Number.isInteger(r.end)&&typeof r.color==="string"&&/^#[0-9a-f]{6}$/i.test(r.color))
+    .map(r=>({start:Math.max(0,r.start),end:Math.min(text.length,r.end),color:r.color.toLowerCase()})).sort((a,b)=>a.start-b.start);
+  for(const r of sorted){
+    if(r.color==="#23282e") continue;
+    const last=result[result.length-1];
+    if(last) r.start=Math.max(r.start,last.end);
+    if(r.end<=r.start) continue;
+    if(last&&last.end===r.start&&last.color===r.color) last.end=r.end;
+    else result.push(r);
+  }
+  return result;
+}
+function decodeBody(body){
+  const text=typeof body==="string"?body:"";
+  if(text.startsWith(BODY_PREFIX)){
+    try{
+      const data=JSON.parse(text.slice(BODY_PREFIX.length));
+      if(data&&typeof data.text==="string"&&Array.isArray(data.colors)) return {text:data.text,colors:normalizeColors(data.text,data.colors)};
+    }catch(_){} // Unrecognized/malformed content is shown literally, never discarded.
+  }
+  return {text,colors:[]};
+}
+function encodeBody(e){
+  const text=e.text||"", colors=normalizeColors(text,e.colors);
+  return colors.length||text.startsWith(BODY_PREFIX)?BODY_PREFIX+JSON.stringify({text,colors}):text;
+}
+function paintRange(text,colors,start,end,color){
+  start=Math.max(0,Math.min(text.length,start)); end=Math.max(start,Math.min(text.length,end));
+  const current=normalizeColors(text,colors);
+  if(start===end||!/^#[0-9a-f]{6}$/i.test(color)) return current;
+  const result=[];
+  for(const r of current){
+    if(r.end<=start||r.start>=end) result.push(r);
+    else{
+      if(r.start<start) result.push({...r,end:start});
+      if(r.end>end) result.push({...r,start:end});
+    }
+  }
+  result.push({start,end,color});
+  return normalizeColors(text,result);
+}
+function moveColors(previous,next,colors,before){
+  const current=normalizeColors(previous,colors);
+  if(previous===next) return current;
+  let start=0,oldEnd=previous.length,newEnd=next.length;
+  // Prefer the actual edit location; repeated letters make a text-only diff ambiguous.
+  if(before){
+    let a=before.start,b=before.end;
+    const removed=previous.length-next.length;
+    if(a===b&&removed>0){
+      if(/Backward$/.test(before.inputType||"")) a=Math.max(0,a-removed);
+      else if(/Forward$/.test(before.inputType||"")) b=Math.min(previous.length,b+removed);
+    }
+    const inserted=next.length-previous.length+b-a;
+    if(inserted>=0&&previous.slice(0,a)===next.slice(0,a)&&previous.slice(b)===next.slice(a+inserted)){
+      start=a; oldEnd=b; newEnd=a+inserted;
+    }else before=null;
+  }
+  if(!before){
+    while(start<oldEnd&&start<newEnd&&previous[start]===next[start]) start++;
+    while(oldEnd>start&&newEnd>start&&previous[oldEnd-1]===next[newEnd-1]){ oldEnd--; newEnd--; }
+  }
+  const delta=newEnd-oldEnd,result=[];
+  const inherited=current.find(r=>r.start<=start&&start<r.end);
+  for(const r of current){
+    if(r.start<start) result.push({...r,end:Math.min(r.end,start)});
+    if(r.end>oldEnd) result.push({...r,start:Math.max(r.start,oldEnd)+delta,end:r.end+delta});
+  }
+  if(newEnd>start&&inherited) result.push({start,end:newEnd,color:inherited.color});
+  return normalizeColors(next,result);
+}
+function renderText(e,links=false){
+  const text=e.text||"", colors=normalizeColors(text,e.colors);
+  const segment=(start,end)=>{
+    let html="",cursor=start;
+    for(const r of colors){
+      const a=Math.max(start,r.start),b=Math.min(end,r.end);
+      if(a>=b) continue;
+      html+=esc(text.slice(cursor,a))+`<span style="color:${r.color}">${esc(text.slice(a,b))}</span>`;
+      cursor=b;
+    }
+    return html+esc(text.slice(cursor,end));
+  };
+  if(!links) return segment(0,text.length);
+  let html="",cursor=0;
+  const urls=/(https?:\/\/[^\s<>"、。）「」『』【】]+)/g;
+  for(const match of text.matchAll(urls)){
+    const start=match.index,end=start+match[0].length;
+    html+=segment(cursor,start)+`<a href="${esc(match[0])}" target="_blank" rel="noopener noreferrer">${segment(start,end)}</a>`;
+    cursor=end;
+  }
+  return html+segment(cursor,text.length);
+}
+
 /* ---------- toast / confirm ---------- */
 let toastTimer=null;
 function toast(msg){
@@ -255,7 +367,7 @@ function compressImage(file, maxDim=1200, quality=0.72){
 /* ==========================================================================
    DATA LAYER (Supabase)
    ========================================================================== */
-function rowToEntry(r){ const photos=(Array.isArray(r.photos)?r.photos:[]).map(p=> (typeof p==="string")?{src:p}:(p&&p.src?{src:p.src,w:p.w}:null)).filter(Boolean); return {id:r.id, time:r.entry_time||"", text:r.body||"", photos, seq:r.seq||0, private:!!r.private}; }
+function rowToEntry(r){ const photos=(Array.isArray(r.photos)?r.photos:[]).map(p=> (typeof p==="string")?{src:p}:(p&&p.src?{src:p.src,w:p.w}:null)).filter(Boolean); return {id:r.id, time:r.entry_time||"", ...decodeBody(r.body), photos, seq:r.seq||0, private:!!r.private}; }
 
 async function fetchDay(s){
   const {data,error}=await sb.from("journal").select("*").eq("entry_date",s).order("entry_time",{ascending:true}).order("seq",{ascending:true});
@@ -272,14 +384,24 @@ async function fetchDaysInMonth(monthDate){
   return new Set((data||[]).map(r=>r.entry_date));
 }
 async function insertEntry(s,e){
-  const {error}=await sb.from("journal").insert({ id:e.id, entry_date:s, entry_time:e.time, body:e.text, photos:e.photos, seq:e.seq, private:!!e.private });
+  const {error}=await sb.from("journal").insert({ id:e.id, entry_date:s, entry_time:e.time, body:encodeBody(e), photos:e.photos, seq:e.seq, private:!!e.private });
   if(error){ toast("保存に失敗: "+error.message); return false; }
   return true;
 }
-async function updateEntry(e){
-  const {error}=await sb.from("journal").update({ entry_time:e.time, body:e.text, photos:e.photos, private:!!e.private }).eq("id",e.id);
-  if(error){ toast("保存に失敗: "+error.message); return false; }
-  return true;
+const entryWrites=new Map();
+function updateEntry(e){
+  // Capture now and serialize writes so a slower earlier save cannot overwrite newer text/colors.
+  const payload={entry_time:e.time, body:encodeBody(e), photos:JSON.parse(JSON.stringify(e.photos||[])), private:!!e.private};
+  const pending=(entryWrites.get(e.id)||Promise.resolve()).then(async ()=>{
+    try{
+      const {error}=await sb.from("journal").update(payload).eq("id",e.id);
+      if(error) throw error;
+      return true;
+    }catch(error){ toast("保存に失敗: "+error.message); return false; }
+  });
+  entryWrites.set(e.id,pending);
+  pending.then(()=>{ if(entryWrites.get(e.id)===pending) entryWrites.delete(e.id); });
+  return pending;
 }
 async function deleteRow(id){
   const {error}=await sb.from("journal").delete().eq("id",id);
@@ -447,7 +569,7 @@ function renderEntry(e){
   return `<div class="entry${e.private?' private':''}" data-id="${e.id}">
     <div class="tcol"><input class="tinput" type="time" value="${esc(e.time)}" step="60" aria-label="時刻"></div>
     <div class="ccol">
-      <div class="etext${e.text?'':' empty'}">${e.text?linkify(e.text):'内容を記入…'}</div>
+      <div class="etext${e.text?'':' empty'}">${e.text?renderText(e,true):'内容を記入…'}</div>
       <div class="photos">${(e.photos||[]).map((p,idx)=>`
         <div class="ph" data-idx="${idx}" style="width:${(p&&p.w)?p.w:120}px"><img alt="添付" src="${p.src}" data-idx="${idx}"><button class="rm" data-rm="${idx}" aria-label="写真を削除">×</button><span class="ph-resize" aria-hidden="true"></span></div>`).join("")}</div>
       <div class="entry-tools">
@@ -486,27 +608,73 @@ function linkify(text){
 function makeView(e){
   const div=document.createElement("div");
   div.className="etext"+(e.text?"":" empty");
-  div.innerHTML = e.text ? linkify(e.text) : "内容を記入…";
+  div.innerHTML = e.text ? renderText(e,true) : "内容を記入…";
   return div;
 }
 function bindView(row, e, view){
   view.addEventListener("click", ev=>{ if(ev.target.closest("a")) return; enterEdit(row, e, view); });
 }
 function enterEdit(row, e, view){
-  const ta=document.createElement("textarea");
-  ta.rows=1; ta.value=e.text||""; ta.placeholder="内容を記入…";
-  view.replaceWith(ta);
-  autosize(ta); ta.focus();
-  const len=ta.value.length; try{ ta.setSelectionRange(len,len); }catch(_){}
-  ta.addEventListener("input", ()=>autosize(ta));
-  ta.addEventListener("blur", async ()=>{
-    const changed = e.text!==ta.value;
-    e.text = ta.value;
-    if(changed) await updateEntry(e);
-    const nv=makeView(e);
-    ta.replaceWith(nv);
-    bindView(row, e, nv);
+  const editor=document.createElement("div"); editor.className="text-editor";
+  editor.innerHTML=`<div class="text-stack"><div class="text-mirror" aria-hidden="true"></div><textarea rows="1" aria-label="記入内容" placeholder="内容を記入…" spellcheck="false"></textarea></div>
+    <div class="color-tools" role="group" aria-label="文字色">
+      <span class="color-hint">文字を選択して色を変更</span>
+      ${TEXT_COLORS.map(([name,color])=>`<button type="button" class="color-btn" data-color="${color}" aria-label="${name}"><span class="color-chip" style="--chip:${color}"></span>${name}</button>`).join("")}
+      <button type="button" class="color-btn text-done">完了</button>
+      <span class="text-save" role="status" aria-live="polite"></span>
+    </div>`;
+  const ta=editor.querySelector("textarea"), mirror=editor.querySelector(".text-mirror"), status=editor.querySelector(".text-save");
+  ta.value=e.text||"";
+  const textVersions=new Map([[e.text||"",normalizeColors(e.text||"",e.colors)]]);
+  let timer=null, revision=0, savedRevision=0, composing=false, selection=[ta.value.length,ta.value.length], before=null;
+  const refresh=()=>{ mirror.innerHTML=renderText(e,false)+"\u200b"; };
+  const remember=()=>{ selection=[ta.selectionStart,ta.selectionEnd]; };
+  const save=async ()=>{
+    clearTimeout(timer);
+    if(composing) return false;
+    if(savedRevision===revision) return true;
+    const current=revision;
+    status.textContent="保存中…";
+    const ok=await updateEntry(e);
+    if(ok) savedRevision=Math.max(savedRevision,current);
+    status.textContent=ok?(revision===current?"保存済み":"未保存"):"保存失敗・完了で再試行";
+    return ok;
+  };
+  const changed=()=>{ revision++; status.textContent="未保存"; refresh(); clearTimeout(timer); if(!composing) timer=setTimeout(save,600); };
+  view.replaceWith(editor); refresh();
+  ta.focus({preventScroll:true}); ta.setSelectionRange(ta.value.length,ta.value.length);
+  for(const event of ["select","keyup","pointerup"]) ta.addEventListener(event,remember);
+  ta.addEventListener("beforeinput",ev=>{ before={start:ta.selectionStart,end:ta.selectionEnd,inputType:ev.inputType}; });
+  ta.addEventListener("compositionstart",()=>{ composing=true; clearTimeout(timer); });
+  ta.addEventListener("compositionend",()=>{ composing=false; clearTimeout(timer); timer=setTimeout(save,600); });
+  ta.addEventListener("input",ev=>{
+    textVersions.set(e.text||"",normalizeColors(e.text||"",e.colors));
+    const restored=/^history(Undo|Redo)$/.test(ev.inputType||"")&&textVersions.get(ta.value);
+    e.colors=restored||moveColors(e.text||"",ta.value,e.colors,before); before=null;
+    e.text=ta.value; remember(); changed();
+    textVersions.set(e.text,normalizeColors(e.text,e.colors));
   });
+  editor.querySelectorAll("[data-color]").forEach(button=>{
+    button.addEventListener("pointerdown",ev=>{ if(document.activeElement===ta) remember(); ev.preventDefault(); });
+    button.onclick=()=>{
+      if(composing) return;
+      const [start,end]=selection;
+      if(start===end){ toast("色を変える文字を先に選択してね"); return; }
+      e.colors=paintRange(e.text,e.colors,start,end,button.dataset.color);
+      textVersions.set(e.text,normalizeColors(e.text,e.colors));
+      changed();
+      ta.focus({preventScroll:true}); ta.setSelectionRange(start,end);
+      save();
+    };
+  });
+  editor.querySelector(".text-done").onclick=async ()=>{
+    const current=revision;
+    if(!await save() || revision!==current || !editor.isConnected) return;
+    const nv=makeView(e); editor.replaceWith(nv); bindView(row,e,nv);
+  };
+  editor.addEventListener("focusout",ev=>{ if(!editor.contains(ev.relatedTarget)) save(); });
+  // Flush the debounce when navigating/printing/copying; the model already has current input.
+  ta.addEventListener("blur",()=>{ if(!composing) save(); });
 }
 
 async function addEntry(){
@@ -590,7 +758,7 @@ function printDay(){
     const photos=(e.photos||[]).map(p=>`<img src="${p.src}" alt="" style="width:${(p&&p.w)?p.w:120}px">`).join("");
     return `<div class="ps-entry">
       <div class="ps-time">${esc(e.time||"")}</div>
-      <div class="ps-body">${text?`<div class="ps-text">${esc(text)}</div>`:""}${photos?`<div class="ps-photos">${photos}</div>`:""}</div>
+      <div class="ps-body">${text?`<div class="ps-text">${renderText({...e,text},false)}</div>`:""}${photos?`<div class="ps-photos">${photos}</div>`:""}</div>
     </div>`;
   }).join("");
   const prev=document.getElementById("printsheet"); if(prev) prev.remove();
