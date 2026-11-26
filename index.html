@@ -124,6 +124,22 @@
     background:#23282E; color:#fff; font-size:13px; padding:10px 16px; border-radius:999px; max-width:82%; text-align:center; opacity:0; pointer-events:none; transition:opacity .2s, transform .2s;}
   .toast.on{opacity:1; transform:translateX(-50%) translateY(0);}
 
+  /* ---- search ---- */
+  .iconbtn svg{display:block;}
+  .searchbar{flex:0 0 auto; z-index:19; display:flex; gap:8px; align-items:center;
+    padding:10px 16px; background:rgba(251,250,247,.96); border-bottom:1px solid var(--line);}
+  .searchbar input{flex:1; min-width:0; padding:10px 14px; border:1px solid var(--line); border-radius:999px; font:inherit; font-size:16px; background:#fff;}
+  .searchbar input:focus{outline:none; border-color:var(--accent);}
+  .search-wrap{padding:14px 16px 60px;}
+  .search-meta{color:var(--sub); font-size:12px; font-family:var(--mono); margin-bottom:10px;}
+  .result{display:block; width:100%; text-align:left; appearance:none; border:1px solid var(--line); background:#fff; border-radius:12px;
+    padding:10px 14px; margin-bottom:8px; cursor:pointer; font:inherit; color:var(--ink);}
+  .result:hover{border-color:var(--accent); background:var(--accent-soft);}
+  .result .r-date{font-size:12px; color:var(--sub); font-family:var(--mono); margin-bottom:2px;}
+  .result .r-text{font-size:14px; line-height:1.6; white-space:pre-wrap; word-break:break-word;}
+  .result mark{background:#FCE98A; color:inherit; border-radius:2px; padding:0 1px;}
+  .result.private{background:#EFE8DC;}
+
   /* auth / setup */
   .auth-wrap{max-width:360px; margin:0 auto; padding:56px 24px;}
   .auth-wrap h1{font-family:var(--mincho); font-size:24px; margin:0 0 6px;}
@@ -178,6 +194,10 @@
 <body>
 <div id="app">
   <div class="topbar" id="topbar" style="display:none"></div>
+  <div class="searchbar" id="searchbar" style="display:none">
+    <input id="search-input" type="search" placeholder="日記を検索…" autocomplete="off">
+    <button class="iconbtn" id="search-close">閉じる</button>
+  </div>
   <div id="main"></div>
   <div class="addbar" id="addbar" style="display:none"><div class="inner"><button class="addbtn" id="addbtn">＋ 記入</button></div></div>
 </div>
@@ -200,12 +220,15 @@ const elTop = document.getElementById("topbar");
 const elMain = document.getElementById("main");
 const elAddbar = document.getElementById("addbar");
 document.getElementById("addbtn").onclick = ()=>addEntry();
+const elSearch = document.getElementById("searchbar");
+const elSearchInput = document.getElementById("search-input");
+const SEARCH_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><line x1="15.5" y1="15.5" x2="21" y2="21"/></svg>`;
 
 const configured = !SUPABASE_URL.includes("YOUR-PROJECT") && !SUPABASE_ANON_KEY.includes("YOUR-ANON");
 let sb = null;
 if(configured){ sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY); }
 
-const state = { view:"login", month:startOfMonth(new Date()), day:null, dayData:null, entryDays:new Set(), session:null };
+const state = { view:"login", month:startOfMonth(new Date()), day:null, dayData:null, entryDays:new Set(), session:null, searchFrom:null, allEntries:null };
 
 /* ---------- utils ---------- */
 function startOfMonth(d){ return new Date(d.getFullYear(), d.getMonth(), 1); }
@@ -383,13 +406,21 @@ async function fetchDaysInMonth(monthDate){
   if(error){ toast("読み込みに失敗"); return new Set(); }
   return new Set((data||[]).map(r=>r.entry_date));
 }
+async function fetchAllEntries(){
+  const {data,error}=await sb.from("journal").select("id,entry_date,entry_time,body,seq,private")
+    .order("entry_date",{ascending:false}).order("entry_time",{ascending:true}).order("seq",{ascending:true});
+  if(error){ toast("検索用の読み込みに失敗: "+error.message); return []; }
+  return (data||[]).map(r=>{ const e=rowToEntry(r); e.date=r.entry_date; return e; });
+}
 async function insertEntry(s,e){
   const {error}=await sb.from("journal").insert({ id:e.id, entry_date:s, entry_time:e.time, body:encodeBody(e), photos:e.photos, seq:e.seq, private:!!e.private });
   if(error){ toast("保存に失敗: "+error.message); return false; }
+  state.allEntries=null;
   return true;
 }
 const entryWrites=new Map();
 function updateEntry(e){
+  state.allEntries=null;
   // Capture now and serialize writes so a slower earlier save cannot overwrite newer text/colors.
   const payload={entry_time:e.time, body:encodeBody(e), photos:JSON.parse(JSON.stringify(e.photos||[])), private:!!e.private};
   const pending=(entryWrites.get(e.id)||Promise.resolve()).then(async ()=>{
@@ -406,6 +437,7 @@ function updateEntry(e){
 async function deleteRow(id){
   const {error}=await sb.from("journal").delete().eq("id",id);
   if(error){ toast("削除に失敗: "+error.message); return false; }
+  state.allEntries=null;
   return true;
 }
 
@@ -489,8 +521,10 @@ async function showCalendar(){
 function renderCalendar(){
   const y=state.month.getFullYear(), m=state.month.getMonth();
   elTop.innerHTML=`<span class="title">Lab note</span><span class="spacer"></span>
+    <button class="iconbtn" id="btn-search" aria-label="検索">${SEARCH_ICON}</button>
     <button class="iconbtn" id="btn-today">今日</button>
     <button class="iconbtn plain" id="btn-out">ログアウト</button>`;
+  elTop.querySelector("#btn-search").onclick=()=>toggleSearch(true);
   elTop.querySelector("#btn-today").onclick=()=>openDay(todayStr());
   elTop.querySelector("#btn-out").onclick=async ()=>{ await sb.auth.signOut(); };
 
@@ -537,7 +571,9 @@ function renderDay(){
   elTop.innerHTML=`<button class="iconbtn plain" id="back" aria-label="カレンダーに戻る">‹</button><span class="spacer"></span>
     <span class="date-h">${dateHeader(state.day)}</span><span class="spacer"></span>
     <button class="iconbtn" id="pdf">PDF</button>
-    <button class="iconbtn" id="copy">コピー</button>`;
+    <button class="iconbtn" id="copy">コピー</button>
+    <button class="iconbtn" id="btn-search" aria-label="検索">${SEARCH_ICON}</button>`;
+  elTop.querySelector("#btn-search").onclick=()=>toggleSearch(true);
   elTop.querySelector("#back").onclick=()=>showCalendar();
   elTop.querySelector("#pdf").onclick=printDay;
   elTop.querySelector("#copy").onclick=copyDay;
@@ -771,6 +807,70 @@ function printDay(){
   window.addEventListener("afterprint",cleanup);
   setTimeout(()=>{ try{ window.print(); }catch(_){ toast("この画面では印刷できない。SafariかPCで開いて。"); cleanup(); } }, 60);
   setTimeout(cleanup, 60000);
+}
+
+/* ==========================================================================
+   SEARCH
+   ========================================================================== */
+function toggleSearch(open){
+  if(open){
+    if(state.view!=="search") state.searchFrom=state.view;
+    elSearch.style.display="";
+    elAddbar.style.display="none";
+    if(!state.allEntries) fetchAllEntries().then(d=>{ if(!state.allEntries) state.allEntries=d; });
+    runSearch();
+    setTimeout(()=>{ try{ elSearchInput.focus({preventScroll:true}); }catch(_){ elSearchInput.focus(); } },60);
+  }else{
+    elSearch.style.display="none";
+    elSearchInput.value="";
+    if(state.searchFrom==="day" && state.day) openDay(state.day);
+    else showCalendar();
+  }
+}
+let searchTimer=null;
+elSearchInput.addEventListener("input",()=>{ clearTimeout(searchTimer); searchTimer=setTimeout(runSearch,250); });
+elSearchInput.addEventListener("keydown",ev=>{ if(ev.key==="Escape") toggleSearch(false); });
+document.getElementById("search-close").onclick=()=>toggleSearch(false);
+
+async function runSearch(){
+  if(elSearch.style.display==="none") return;
+  state.view="search";
+  elAddbar.style.display="none";
+  const q=elSearchInput.value.trim();
+  if(!q){
+    elMain.innerHTML=`<div class="search-wrap"><div class="empty-state"><div class="big">日記を検索</div><div>上の入力欄に文字を入れると、今までの日記から一致するものを探す。</div></div></div>`;
+    elMain.scrollTop=0;
+    return;
+  }
+  if(!state.allEntries){
+    elMain.innerHTML=`<div class="search-wrap"><div class="empty-state"><div>検索中…</div></div></div>`;
+    state.allEntries=await fetchAllEntries();
+    if(elSearchInput.value.trim()!==q) return; // query changed while loading
+  }
+  const ql=q.toLowerCase();
+  const hits=state.allEntries.filter(e=>(e.text||"").toLowerCase().includes(ql));
+  if(hits.length===0){
+    elMain.innerHTML=`<div class="search-wrap"><div class="search-meta">「${esc(q)}」・0件</div><div class="empty-state"><div class="big">見つからなかった</div><div>別の言葉で試してみて。</div></div></div>`;
+    elMain.scrollTop=0;
+    return;
+  }
+  elMain.innerHTML=`<div class="search-wrap"><div class="search-meta">「${esc(q)}」・${hits.length}件</div>${hits.map(e=>renderSearchResult(e,q)).join("")}</div>`;
+  elMain.querySelectorAll(".result").forEach(b=>{
+    b.onclick=()=>{ const d=b.getAttribute("data-date"); elSearch.style.display="none"; elSearchInput.value=""; openDay(d); };
+  });
+  elMain.scrollTop=0;
+}
+function renderSearchResult(e,q){
+  return `<button class="result${e.private?' private':''}" data-date="${e.date}">
+    <div class="r-date">${dateHeader(e.date)} ${esc(e.time||"")}${e.private?' ・プライベート':''}</div>
+    <div class="r-text">${snippetHTML(e.text||"",q)}</div>
+  </button>`;
+}
+function snippetHTML(text,q){
+  const idx=text.toLowerCase().indexOf(q.toLowerCase());
+  if(idx<0) return esc(text.slice(0,100))+(text.length>100?"…":"");
+  const start=Math.max(0,idx-40), end=Math.min(text.length, idx+q.length+60);
+  return (start>0?"…":"")+esc(text.slice(start,idx))+"<mark>"+esc(text.slice(idx,idx+q.length))+"</mark>"+esc(text.slice(idx+q.length,end))+(end<text.length?"…":"");
 }
 
 /* ==========================================================================
