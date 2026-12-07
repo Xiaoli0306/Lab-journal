@@ -73,6 +73,11 @@
   .entry .rate.ach select{background:#FFF7D6; border-color:#E5C93E; color:#8F6B00;}
   .entry .rate.joy span{color:#C2437E;}
   .entry .rate.joy select{background:#FFEBF3; border-color:#F096BC; color:#B2336F;}
+  .entry .tags{display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;}
+  .entry .tag{display:inline-flex; align-items:center; gap:3px; font-size:12px; font-weight:600; color:var(--accent); background:var(--accent-soft); border:1px solid #C7DCEF; border-radius:999px; padding:2px 5px 2px 9px; cursor:pointer;}
+  .entry .tag:hover{border-color:var(--accent);}
+  .entry .tag-x{appearance:none; border:none; background:transparent; color:var(--accent); font-size:13px; line-height:1; padding:1px 3px; cursor:pointer; border-radius:50%;}
+  .entry .tag-x:hover{background:#fff;}
   .entry .ccol{flex:1; min-width:0; padding:8px 12px 12px 12px;}
   .entry textarea{width:100%; border:none; background:transparent; resize:none; overflow:hidden; font-family:var(--sans); font-size:15px; color:var(--ink); line-height:1.7; padding:4px 0;}
   .entry textarea:focus{outline:none;}
@@ -267,19 +272,55 @@ function normalizeColors(text,colors){
   return result;
 }
 function validRate(v){ return Number.isInteger(v)&&v>=1&&v<=10?v:null; }
+function sanitizeTags(v){ if(!Array.isArray(v)) return []; const out=[]; for(const t of v){ if(typeof t!=="string") continue; const s=t.trim().replace(/^#+/,"").slice(0,30); if(s&&!out.includes(s)) out.push(s); } return out.slice(0,20); }
+const TAG_RULES=[
+  ["実験",["実験","試薬","顕微鏡","プラナリア","サンプル","染色","観察","PCR","RNA","シーケンス","細胞","ピペット"]],
+  ["研究",["論文","学会","セミナー","ゼミ","研究室","ラボ","鹿島","発表","ジャーナル"]],
+  ["バイト",["バイト","シフト","ニトリ","日高屋","ステラキューブ"]],
+  ["就活",["就活","エントリーシート","面接","説明会","インターン","選考","エントリー","マイナビ","OfferBox"]],
+  ["食事",["ご飯","朝ごはん","昼ごはん","晩ごはん","ラーメン","うどん","そば","カレー","食べた","飲んだ","カフェ"]],
+  ["推し活",["HANA","ちゃんみな","ライブ","コンサート","カラオケ","推し"]],
+  ["映画・アニメ",["映画","アニメ","ドラマ","VIVANT","Netflix"]],
+  ["音楽",["曲","アルバム","Spotify","歌った","プレイリスト"]],
+  ["買い物",["買った","購入","セール","ポイント","福太郎","楽天市場"]],
+  ["移動",["電車","バス","駅","帰宅","通学","自転車"]],
+  ["睡眠",["寝た","眠い","起きた","二度寝","夢を見"]],
+  ["ゲーム",["ゲーム","PS5","プレイステーション","Steam"]],
+  ["健康",["体調","病院","頭痛","疲れた","熱が"]],
+  ["勉強",["勉強","授業","講義","課題","レポート","試験"]]
+];
+function hashtagsOf(text){
+  const out=[]; const re=/#([^\s#、。，．！？!?:：;；・/／「」『』【】（）()]{1,30})/g; let m;
+  while((m=re.exec(text||""))!==null){ if(!out.includes(m[1])) out.push(m[1]); }
+  return out;
+}
+function autoTagsOf(text){
+  if(!text) return [];
+  const lower=text.toLowerCase(); const out=[];
+  for(const [tag,words] of TAG_RULES){ if(words.some(w=>lower.includes(w.toLowerCase()))) out.push(tag); if(out.length>=4) break; }
+  return out;
+}
+function effectiveTags(e){
+  const off=new Set(e.tagsOff||[]); const out=[]; const seen=new Set();
+  const push=t=>{ t=(t||"").trim().replace(/^#+/,""); if(!t||off.has(t)||seen.has(t)) return; seen.add(t); out.push(t); };
+  (e.tags||[]).forEach(push);
+  hashtagsOf(e.text||"").forEach(push);
+  autoTagsOf(e.text||"").forEach(push);
+  return out;
+}
 function decodeBody(body){
   const text=typeof body==="string"?body:"";
   if(text.startsWith(BODY_PREFIX)){
     try{
       const data=JSON.parse(text.slice(BODY_PREFIX.length));
-      if(data&&typeof data.text==="string"&&Array.isArray(data.colors)) return {text:data.text,colors:normalizeColors(data.text,data.colors),ach:validRate(data.ach),joy:validRate(data.joy)};
+      if(data&&typeof data.text==="string"&&Array.isArray(data.colors)) return {text:data.text,colors:normalizeColors(data.text,data.colors),ach:validRate(data.ach),joy:validRate(data.joy),tags:sanitizeTags(data.tags),tagsOff:sanitizeTags(data.tagsOff)};
     }catch(_){} // Unrecognized/malformed content is shown literally, never discarded.
   }
-  return {text,colors:[],ach:null,joy:null};
+  return {text,colors:[],ach:null,joy:null,tags:[],tagsOff:[]};
 }
 function encodeBody(e){
-  const text=e.text||"", colors=normalizeColors(text,e.colors), ach=validRate(e.ach), joy=validRate(e.joy);
-  return colors.length||ach!==null||joy!==null||text.startsWith(BODY_PREFIX)?BODY_PREFIX+JSON.stringify({text,colors,ach,joy}):text;
+  const text=e.text||"", colors=normalizeColors(text,e.colors), ach=validRate(e.ach), joy=validRate(e.joy), tags=sanitizeTags(e.tags), tagsOff=sanitizeTags(e.tagsOff);
+  return colors.length||ach!==null||joy!==null||tags.length||tagsOff.length||text.startsWith(BODY_PREFIX)?BODY_PREFIX+JSON.stringify({text,colors,ach,joy,tags,tagsOff}):text;
 }
 function paintRange(text,colors,start,end,color){
   start=Math.max(0,Math.min(text.length,start)); end=Math.max(start,Math.min(text.length,end));
@@ -610,6 +651,11 @@ function renderDay(){
   bindEntries(); autosizeAll();
   elMain.scrollTop=sc;
 }
+function renderTags(e){
+  const tags=effectiveTags(e);
+  if(!tags.length) return "";
+  return `<div class="tags">${tags.map(t=>`<span class="tag" data-tag="${esc(t)}">#${esc(t)}<button class="tag-x" data-untag="${esc(t)}" aria-label="タグ「${esc(t)}」を外す">×</button></span>`).join("")}</div>`;
+}
 function rateOptions(v){ let h=`<option value=""${v==null?' selected':''}>–</option>`; for(let i=1;i<=10;i++) h+=`<option value="${i}"${v===i?' selected':''}>${i}</option>`; return h; }
 function renderEntry(e){
   return `<div class="entry${e.private?' private':''}" data-id="${e.id}">
@@ -623,13 +669,44 @@ function renderEntry(e){
       <div class="etext${e.text?'':' empty'}">${e.text?renderText(e,true):'内容を記入…'}</div>
       <div class="photos">${(e.photos||[]).map((p,idx)=>`
         <div class="ph" data-idx="${idx}" style="width:${(p&&p.w)?p.w:120}px"><img alt="添付" src="${p.src}" data-idx="${idx}"><button class="rm" data-rm="${idx}" aria-label="写真を削除">×</button><span class="ph-resize" aria-hidden="true"></span></div>`).join("")}</div>
+      ${renderTags(e)}
       <div class="entry-tools">
         <button class="tlink add-photo">＋ 写真</button>
+        <button class="tlink add-tag">＋ タグ</button>
         <button class="tlink priv${e.private?' on':''}">${e.private?'元に戻す':'プライベートにする'}</button>
         <button class="tlink del">削除</button>
         ${e.private?'<span class="priv-tag">コピー除外</span>':''}
       </div>
     </div></div>`;
+}
+function openTagSearch(tag){
+  elSearchInput.value="#"+tag;
+  toggleSearch(true);
+}
+function bindTags(row, e){
+  row.querySelectorAll(".tag").forEach(chip=>{
+    chip.addEventListener("click",ev=>{
+      if(ev.target.closest(".tag-x")) return;
+      openTagSearch(chip.getAttribute("data-tag"));
+    });
+  });
+  row.querySelectorAll(".tag-x").forEach(btn=>{
+    btn.onclick=async ev=>{
+      ev.stopPropagation();
+      const t=btn.getAttribute("data-untag");
+      e.tags=(e.tags||[]).filter(x=>x!==t);
+      e.tagsOff=e.tagsOff||[]; if(!e.tagsOff.includes(t)) e.tagsOff.push(t);
+      if(await updateEntry(e)) renderDay();
+    };
+  });
+}
+function refreshTagChips(row, e){
+  const html=renderTags(e);
+  const old=row.querySelector(".tags");
+  const tmp=document.createElement("div");
+  if(old){ if(html){ tmp.innerHTML=html; old.replaceWith(tmp.firstChild); } else old.remove(); }
+  else if(html){ tmp.innerHTML=html; const tools=row.querySelector(".entry-tools"); if(tools) tools.before(tmp.firstChild); }
+  bindTags(row, e);
 }
 function findEntry(id){ return state.dayData.entries.find(x=>x.id===id); }
 
@@ -644,6 +721,16 @@ function bindEntries(){
       sel.addEventListener("change",async ()=>{ e[sel.getAttribute("data-rate")]=sel.value?parseInt(sel.value,10):null; await updateEntry(e); });
     });
     row.querySelector(".add-photo").onclick=()=>pickPhotos(e);
+    row.querySelector(".add-tag").onclick=async ()=>{
+      const v=prompt("追加するタグ（#は不要）");
+      if(v==null) return;
+      const t=v.trim().replace(/^#+/,"").slice(0,30);
+      if(!t) return;
+      e.tags=e.tags||[]; if(!e.tags.includes(t)) e.tags.push(t);
+      e.tagsOff=(e.tagsOff||[]).filter(x=>x!==t);
+      if(await updateEntry(e)) renderDay();
+    };
+    bindTags(row, e);
     row.querySelector(".priv").onclick=async ()=>{ e.private=!e.private; if(await updateEntry(e)) renderDay(); };
     row.querySelector(".del").onclick=()=>deleteEntry(e);
     row.querySelectorAll("[data-rm]").forEach(btn=>{ btn.onclick=ev=>{ ev.stopPropagation(); removePhoto(e, +btn.getAttribute("data-rm")); }; });
@@ -725,6 +812,7 @@ function enterEdit(row, e, view){
     const current=revision;
     if(!await save() || revision!==current || !editor.isConnected) return;
     const nv=makeView(e); editor.replaceWith(nv); bindView(row,e,nv);
+    refreshTagChips(row, e);
   };
   editor.addEventListener("focusout",ev=>{ if(!editor.contains(ev.relatedTarget)) save(); });
   // Flush the debounce when navigating/printing/copying; the model already has current input.
@@ -732,7 +820,7 @@ function enterEdit(row, e, view){
 }
 
 async function addEntry(){
-  const e={ id:uid(), time:nowHM(), text:"", photos:[], seq:Date.now(), private:false, ach:null, joy:null };
+  const e={ id:uid(), time:nowHM(), text:"", photos:[], seq:Date.now(), private:false, ach:null, joy:null, tags:[], tagsOff:[] };
   const ok=await insertEntry(state.day,e);
   if(!ok) return;
   state.dayData.entries.push(e);
@@ -865,8 +953,14 @@ async function runSearch(){
     state.allEntries=await fetchAllEntries();
     if(elSearchInput.value.trim()!==q) return; // query changed while loading
   }
-  const ql=q.toLowerCase();
-  const hits=state.allEntries.filter(e=>(e.text||"").toLowerCase().includes(ql));
+  let hits;
+  if(q.startsWith("#")){
+    const tag=q.slice(1).trim();
+    hits=tag?state.allEntries.filter(e=>effectiveTags(e).includes(tag)):[];
+  }else{
+    const ql=q.toLowerCase();
+    hits=state.allEntries.filter(e=>(e.text||"").toLowerCase().includes(ql));
+  }
   if(hits.length===0){
     elMain.innerHTML=`<div class="search-wrap"><div class="search-meta">「${esc(q)}」・0件</div><div class="empty-state"><div class="big">見つからなかった</div><div>別の言葉で試してみて。</div></div></div>`;
     elMain.scrollTop=0;
