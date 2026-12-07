@@ -60,11 +60,15 @@
   .log{background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);
     background-size:22px 22px; border-top:1px solid var(--line); border-bottom:1px solid var(--line);}
   .entry{display:flex; border-bottom:1px dashed var(--grid-strong);
-    background:linear-gradient(90deg, rgba(255,255,255,0) 0, rgba(255,255,255,.55) 62px, rgba(255,255,255,.75) 100%);}
+    background:linear-gradient(90deg, rgba(255,255,255,0) 0, rgba(255,255,255,.55) 104px, rgba(255,255,255,.75) 100%);}
   .entry:last-child{border-bottom:none;}
-  .entry .tcol{flex:0 0 62px; padding:12px 6px 12px 14px; border-right:1.5px solid #EBB9B0;}
+  .entry .tcol{flex:0 0 104px; padding:12px 6px 12px 14px; border-right:1.5px solid #EBB9B0;}
   .entry .tinput{width:100%; border:none; background:transparent; color:var(--accent); font-family:var(--mono); font-size:14px; font-weight:600; padding:2px 0; letter-spacing:-.02em;}
   .entry .tinput:focus{outline:none; background:var(--accent-soft); border-radius:4px;}
+  .entry .rates{margin-top:10px; display:flex; flex-direction:column; gap:7px;}
+  .entry .rate{display:flex; align-items:center; justify-content:space-between; gap:4px; font-size:10px; color:var(--sub); font-weight:600;}
+  .entry .rate select{font-family:var(--mono); font-size:12px; font-weight:600; color:var(--accent); border:1px solid var(--line); border-radius:4px; background:#fff; padding:1px 0 1px 3px; width:46px;}
+  .entry .rate select:focus{outline:none; border-color:var(--accent); background:var(--accent-soft);}
   .entry .ccol{flex:1; min-width:0; padding:8px 12px 12px 12px;}
   .entry textarea{width:100%; border:none; background:transparent; resize:none; overflow:hidden; font-family:var(--sans); font-size:15px; color:var(--ink); line-height:1.7; padding:4px 0;}
   .entry textarea:focus{outline:none;}
@@ -258,19 +262,20 @@ function normalizeColors(text,colors){
   }
   return result;
 }
+function validRate(v){ return Number.isInteger(v)&&v>=1&&v<=10?v:null; }
 function decodeBody(body){
   const text=typeof body==="string"?body:"";
   if(text.startsWith(BODY_PREFIX)){
     try{
       const data=JSON.parse(text.slice(BODY_PREFIX.length));
-      if(data&&typeof data.text==="string"&&Array.isArray(data.colors)) return {text:data.text,colors:normalizeColors(data.text,data.colors)};
+      if(data&&typeof data.text==="string"&&Array.isArray(data.colors)) return {text:data.text,colors:normalizeColors(data.text,data.colors),ach:validRate(data.ach),joy:validRate(data.joy)};
     }catch(_){} // Unrecognized/malformed content is shown literally, never discarded.
   }
-  return {text,colors:[]};
+  return {text,colors:[],ach:null,joy:null};
 }
 function encodeBody(e){
-  const text=e.text||"", colors=normalizeColors(text,e.colors);
-  return colors.length||text.startsWith(BODY_PREFIX)?BODY_PREFIX+JSON.stringify({text,colors}):text;
+  const text=e.text||"", colors=normalizeColors(text,e.colors), ach=validRate(e.ach), joy=validRate(e.joy);
+  return colors.length||ach!==null||joy!==null||text.startsWith(BODY_PREFIX)?BODY_PREFIX+JSON.stringify({text,colors,ach,joy}):text;
 }
 function paintRange(text,colors,start,end,color){
   start=Math.max(0,Math.min(text.length,start)); end=Math.max(start,Math.min(text.length,end));
@@ -601,9 +606,15 @@ function renderDay(){
   bindEntries(); autosizeAll();
   elMain.scrollTop=sc;
 }
+function rateOptions(v){ let h=`<option value=""${v==null?' selected':''}>–</option>`; for(let i=1;i<=10;i++) h+=`<option value="${i}"${v===i?' selected':''}>${i}</option>`; return h; }
 function renderEntry(e){
   return `<div class="entry${e.private?' private':''}" data-id="${e.id}">
-    <div class="tcol"><input class="tinput" type="time" value="${esc(e.time)}" step="60" aria-label="時刻"></div>
+    <div class="tcol"><input class="tinput" type="time" value="${esc(e.time)}" step="60" aria-label="時刻">
+      <div class="rates">
+        <label class="rate"><span>達成感</span><select class="rate-sel" data-rate="ach" aria-label="達成感（10段階）">${rateOptions(e.ach)}</select></label>
+        <label class="rate"><span>喜び</span><select class="rate-sel" data-rate="joy" aria-label="喜び（10段階）">${rateOptions(e.joy)}</select></label>
+      </div>
+    </div>
     <div class="ccol">
       <div class="etext${e.text?'':' empty'}">${e.text?renderText(e,true):'内容を記入…'}</div>
       <div class="photos">${(e.photos||[]).map((p,idx)=>`
@@ -625,6 +636,9 @@ function bindEntries(){
     if(view) bindView(row, e, view);
     const ti=row.querySelector(".tinput");
     ti.addEventListener("change",async ()=>{ e.time=ti.value||e.time; await updateEntry(e); });
+    row.querySelectorAll(".rate-sel").forEach(sel=>{
+      sel.addEventListener("change",async ()=>{ e[sel.getAttribute("data-rate")]=sel.value?parseInt(sel.value,10):null; await updateEntry(e); });
+    });
     row.querySelector(".add-photo").onclick=()=>pickPhotos(e);
     row.querySelector(".priv").onclick=async ()=>{ e.private=!e.private; if(await updateEntry(e)) renderDay(); };
     row.querySelector(".del").onclick=()=>deleteEntry(e);
@@ -714,7 +728,7 @@ function enterEdit(row, e, view){
 }
 
 async function addEntry(){
-  const e={ id:uid(), time:nowHM(), text:"", photos:[], seq:Date.now(), private:false };
+  const e={ id:uid(), time:nowHM(), text:"", photos:[], seq:Date.now(), private:false, ach:null, joy:null };
   const ok=await insertEntry(state.day,e);
   if(!ok) return;
   state.dayData.entries.push(e);
